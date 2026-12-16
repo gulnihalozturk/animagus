@@ -33,9 +33,9 @@ and is not represented as suitable for production use.
 
 You need a C11 compiler, [Meson](https://mesonbuild.com/), and
 [Ninja](https://ninja-build.org/). The C library has no runtime dependencies.
-Linux x86_64 is the primary tested host. Linux and Android AArch64 build, but a
-real AArch64 runtime test is still required before claiming runtime validation
-for that target.
+Linux x86_64 is the primary tested host. On Linux AArch64 the library tests pass
+under QEMU, but a run on a real AArch64 machine is still required before
+claiming runtime validation for that target.
 
 ```sh
 meson setup build/release --buildtype=release
@@ -53,6 +53,10 @@ portable scalar backend. `ANIMAGUS_BACKEND_AUTO` selects hardware AES only when
 the CPU supports it; `ANIMAGUS_BACKEND_PORTABLE` forces scalar AES; forcing
 `ANIMAGUS_BACKEND_HARDWARE` on an unsupported host returns
 `ANIMAGUS_ERR_BACKEND`.
+
+On AArch64, hardware AES is combined with the SHA-3 instructions (EOR3, RAX1,
+XAR, BCAX) when the CPU has them. Otherwise, and always on x86_64, SHA-3 runs as
+portable C. The digests and ciphertexts are the same.
 
 ## C API
 
@@ -153,7 +157,9 @@ best-effort cache-timing mitigation; it is not a strict constant-time
 implementation, and its unmodified source leaves round-state locals on the
 stack unwiped. The SHA3/HMAC code has no secret-indexed lookup and no
 data-dependent branch: the bit-granular absorption used after the role codes
-is branch-free, and the Keccak temporaries are wiped after every permutation.
+is branch-free, and the temporaries of the portable Keccak code are wiped after
+every permutation. The version with SHA-3 instructions works in vector registers,
+which are not wiped.
 The authentication-block comparison is a data-independent scan.
 
 Deployments with a strict side-channel requirement should require a supported

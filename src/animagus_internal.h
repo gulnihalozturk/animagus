@@ -2,6 +2,9 @@
 
 #include "animagus.h"
 
+#include "aes.h"
+#include "sha3.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,6 +22,16 @@
 
 /* ANIMAGUS_OK, ANIMAGUS_ERR_ARGUMENT for NULL, or ANIMAGUS_ERR_STATE. */
 int animagus_ctx_state(const animagus_ctx *ctx);
+
+/*
+ * animagus_init_ex() with a separate choice for AES and SHA-3, so that the
+ * benchmark can combine hardware AES with portable SHA-3. Returns
+ * ANIMAGUS_ERR_BACKEND when the CPU lacks a requested backend.
+ */
+int animagus_init_backends(animagus_ctx *ctx, const uint8_t *key,
+                           size_t key_len,
+                           enum animagus_aes_backend aes_backend,
+                           enum sha3_backend sha3_backend);
 
 /*
  * Encrypts head || rest (len bytes in total, rest has len - 16) into dst.

@@ -29,7 +29,10 @@ animagus_sources = [
 if host_machine.cpu_family() == 'x86_64'
   animagus_sources += 'third_party/linux-kernel/x86_64/aesni-intel_asm.S'
 elif host_machine.cpu_family() == 'aarch64'
-  animagus_sources += 'third_party/linux-kernel/aarch64/aes-ce.S'
+  animagus_sources += [
+    'src/sha3_arm64.c',
+    'third_party/linux-kernel/aarch64/aes-ce.S',
+  ]
   # The unchanged Linux assembly uses GNU named variadic preprocessor macros.
   arch_c_args += '-Wno-variadic-macros'
 endif

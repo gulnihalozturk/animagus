@@ -166,6 +166,42 @@ static void check_hardware_backend(void)
                                       animagus_aes256_tv_count);
 }
 
+/* AES and SHA-3 each have their own backend; all combinations that the CPU
+ * offers must give the same result, and the others must be refused. */
+static void check_backend_combinations(void)
+{
+    const struct animagus_testvec *vector = &animagus_aes256_tv[0];
+    uint8_t *actual = malloc(vector->plaintext.len);
+    int aes, sha3;
+
+    ASSERT_TRUE(actual != NULL);
+    for (aes = ANIMAGUS_AES_PORTABLE; aes <= ANIMAGUS_AES_HARDWARE; ++aes) {
+        for (sha3 = SHA3_PORTABLE; sha3 <= SHA3_HARDWARE; ++sha3) {
+            const bool available =
+                (aes == ANIMAGUS_AES_PORTABLE ||
+                 animagus_aes_hardware_available()) &&
+                (sha3 == SHA3_PORTABLE || sha3_hardware_available());
+            animagus_ctx ctx;
+
+            ASSERT_TRUE(animagus_init_backends(
+                            &ctx, vector->key.data, vector->key.len,
+                            (enum animagus_aes_backend)aes,
+                            (enum sha3_backend)sha3) ==
+                        (available ? ANIMAGUS_OK : ANIMAGUS_ERR_BACKEND));
+            if (!available) {
+                continue;
+            }
+            ASSERT_EQ(animagus_encrypt(&ctx, actual, vector->plaintext.data,
+                                       vector->plaintext.len,
+                                       vector->tweak.data), ANIMAGUS_OK);
+            ASSERT_MEMEQ(actual, vector->ciphertext.data,
+                         vector->ciphertext.len);
+            animagus_clear(&ctx);
+        }
+    }
+    free(actual);
+}
+
 static void fill_pattern(uint8_t *bytes, size_t length, uint8_t seed)
 {
     size_t index;
@@ -811,6 +847,7 @@ int main(void)
     check_decrypt_vectors(animagus_aes192_tv, animagus_aes192_tv_count);
     check_decrypt_vectors(animagus_aes256_tv, animagus_aes256_tv_count);
     check_hardware_backend();
+    check_backend_combinations();
     check_in_place_boundaries();
     check_randomized_round_trips();
     check_head_blocks_depend_on_each_other();

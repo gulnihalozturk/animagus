@@ -25,8 +25,12 @@ struct hmac_sha3_256_ctx {
     struct sha3_256_ctx outer_base;
 };
 
+/* hmac_sha3_256_init() selects the portable SHA-3 backend. */
 int hmac_sha3_256_init(struct hmac_sha3_256_ctx *ctx,
                        const uint8_t *key, size_t key_len);
+int hmac_sha3_256_init_ex(struct hmac_sha3_256_ctx *ctx,
+                          const uint8_t *key, size_t key_len,
+                          enum sha3_backend backend);
 void hmac_sha3_256_bytes(const struct hmac_sha3_256_ctx *ctx,
                          const uint8_t *message, size_t message_len,
                          uint8_t out[SHA3_256_DIGEST_SIZE]);
