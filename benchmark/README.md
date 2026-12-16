@@ -172,3 +172,59 @@ an old debug binary from producing a paste-ready table.
 The pre-existing `build/compare` and `*/benchmark/build/animagus-compare`
 directories left by earlier experiments contain stale absolute paths;
 `compare_cpb.py` never touches them and they can be deleted.
+
+## Comparison with AES-NI in every mode
+
+`compare_modes.py` compares Animagus with HCTR2, TET, HEH, Adiantum, and
+AES-XTS while every mode uses AES-NI. Only the hash changes between the
+variants of a mode:
+
+| Mode | Hash | Hardware variant | Software variant |
+|---|---|---|---|
+| Animagus | HMAC-SHA3-256 | not available on x86-64 | portable C |
+| HCTR2, TET, HEH | POLYVAL | PCLMULQDQ | portable C |
+| Adiantum (XChaCha12, AES-256) | NH + Poly1305 | NH with AVX2 | portable C |
+| AES-XTS, narrow-block reference | none | | |
+
+Both Adiantum variants use the AVX2 XChaCha12 code. Its source has no x86-64
+vector code for Poly1305, so that part is portable C in both variants.
+
+`compare_cpb.py` answers a different question. The upstream benchmarks have one
+switch for AES and the hash together, so its "generic" rows use software for
+both, and its "simd" rows use hardware for both.
+
+Run it on x86-64 Linux, or inside WSL, with AES-NI, PCLMULQDQ, and AVX2:
+
+```sh
+sudo apt install build-essential git
+python3 benchmark/compare_modes.py
+```
+
+`--test-only` stops after the test vectors. `--runs`, `--rounds`, `--trials`,
+and `--cc` change the number of complete runs, the passes over all modes, the
+timings per pass, and the compiler.
+
+The script does the following:
+
+- It downloads fixed commits of google/hctr2, google/adiantum, and
+  odysseia06/tet-heh into `build/modes/` and applies the patches from
+  `modes/patches/`. The patches split the shared switch in two and make
+  Adiantum use AES-NI for its single AES call. The upstream code is not copied
+  into this repository.
+- It compiles all modes with the same flags and links them with the same
+  timing program (`modes/mode_bench.c`) and the same Linux AES-NI code.
+- It checks the published test vectors with both hash variants, and that both
+  variants give the same ciphertext. Any failure stops the script.
+- It times key setup, encryption, and decryption for messages of 32 to 4096
+  bytes. Each value is the best of 25 timings in five rounds, with the modes
+  taking turns. A chain of dependent additions measures the core clock before
+  and after every timing. If the two readings differ by more than 2%, the timing
+  is repeated. Cycles per byte therefore do not depend on the turbo frequency.
+
+Each call writes the raw values, Markdown tables, LaTeX tables, and a
+description of the environment to `benchmark/results/modes-<timestamp>/`.
+Results for one machine are in
+[`reports/i7-10750h-benchmark.md`](../reports/i7-10750h-benchmark.md).
+
+The table generator has its own tests:
+`python3 -m pytest benchmark/test_compare_modes.py`.

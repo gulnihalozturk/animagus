@@ -1,2 +1,3 @@
 test_vectors/ours/** text eol=lf
 test_vectors/converted/cstruct/** text eol=lf
+benchmark/modes/patches/*.patch text eol=lf
