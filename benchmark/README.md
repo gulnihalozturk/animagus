@@ -241,8 +241,8 @@ On AArch64 the patches also correct two mistakes in the upstream code:
   the caller in user space. The calling functions now save them.
 
 On macOS, `macho_asm.py` translates the assembly files for Apple's assembler.
-The instructions stay the same. The Meson build of the library does not do this,
-so on a Mac only `compare_modes.py` can be used.
+The instructions stay the same. The Meson build of the library uses the same
+translation.
 
 The AArch64 test vectors pass under QEMU with GCC and Clang. The macOS build
 compiles with Clang for the target `arm64-apple-macos`, but it has not been run

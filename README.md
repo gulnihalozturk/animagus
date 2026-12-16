@@ -35,7 +35,9 @@ You need a C11 compiler, [Meson](https://mesonbuild.com/), and
 [Ninja](https://ninja-build.org/). The C library has no runtime dependencies.
 Linux x86_64 is the primary tested host. On Linux AArch64 the library tests pass
 under QEMU, but a run on a real AArch64 machine is still required before
-claiming runtime validation for that target.
+claiming runtime validation for that target. On macOS with Apple silicon the
+build translates the Linux assembly for Apple's assembler
+(`benchmark/macho_asm.py`).
 
 ```sh
 meson setup build/release --buildtype=release

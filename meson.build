@@ -3,9 +3,13 @@ project('animagus', 'c',
   default_options: ['c_std=c11', 'warning_level=3'])
 
 cc = meson.get_compiler('c')
+# Apple's assembler needs a translated copy of the Linux assembly. The
+# translation adds the underscores itself.
+translate_asm = host_machine.system() == 'darwin' and \
+  host_machine.cpu_family() == 'aarch64'
 conf = configuration_data()
 conf.set10('SYMBOLS_HAVE_UNDERSCORE_PREFIX',
-  cc.symbols_have_underscore_prefix())
+  not translate_asm and cc.symbols_have_underscore_prefix())
 configure_file(output: 'cbconfig.h', configuration: conf)
 
 public_inc = include_directories('include')
@@ -29,10 +33,18 @@ animagus_sources = [
 if host_machine.cpu_family() == 'x86_64'
   animagus_sources += 'third_party/linux-kernel/x86_64/aesni-intel_asm.S'
 elif host_machine.cpu_family() == 'aarch64'
-  animagus_sources += [
-    'src/sha3_arm64.c',
-    'third_party/linux-kernel/aarch64/aes-ce.S',
-  ]
+  animagus_sources += 'src/sha3_arm64.c'
+  if translate_asm
+    animagus_sources += custom_target('aes-ce',
+      input: 'third_party/linux-kernel/aarch64/aes-ce.S',
+      output: 'aes-ce.s',
+      command: [find_program('python3'), files('benchmark/macho_asm.py'),
+        '@INPUT@', '@OUTPUT@', cc.cmd_array(), '-mcpu=apple-m1',
+        '-I' + meson.current_source_dir() / 'src',
+        '-I' + meson.current_build_dir()])
+  else
+    animagus_sources += 'third_party/linux-kernel/aarch64/aes-ce.S'
+  endif
   # The unchanged Linux assembly uses GNU named variadic preprocessor macros.
   arch_c_args += '-Wno-variadic-macros'
 endif
