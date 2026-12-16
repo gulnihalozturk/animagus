@@ -5,14 +5,24 @@ import pytest
 import compare_modes
 
 
+@pytest.fixture(autouse=True, params=["x86_64", "aarch64"])
+def arch(request, monkeypatch):
+    """Run every test with the tables of both architectures."""
+    monkeypatch.setattr(compare_modes, "ARCH", request.param)
+    monkeypatch.setattr(compare_modes, "ROWS",
+                        compare_modes.table_rows(request.param))
+    return request.param
+
+
 def make_result(ghz=4.0):
     """A complete result in which every call takes 1 ns per byte, except
-    Animagus, which takes 10 ns per byte."""
+    Animagus with software SHA-3, which takes 10 ns per byte."""
+    slow = {("animagus", "software"): 10.0}
     result = {}
     for bits in compare_modes.KEY_BITS:
         for row, _, _ in compare_modes.rows_for(bits):
             for size in compare_modes.SIZES:
-                ns = size * (10.0 if row == compare_modes.BASE else 1.0)
+                ns = size * slow.get(row, 1.0)
                 for operation in ("setkey", "encrypt", "decrypt"):
                     result[(row, bits, operation, size)] = (ns, ns * ghz, ghz)
     return result
@@ -59,11 +69,18 @@ def test_units():
     assert compare_modes.megabytes(result, row, 256, "encrypt", 512) == 1000.0
 
 
+def test_hardware_hash_of_animagus_is_listed_where_it_exists(arch):
+    hardware = [row for row, name, _ in compare_modes.ROWS
+                if name == "Animagus" and row[1] == "hardware"]
+    assert len(hardware) == (1 if arch == "aarch64" else 0)
+    assert len(compare_modes.bases()) == 1 + len(hardware)
+
+
 def test_markdown_tables_are_complete():
     text = compare_modes.markdown([make_result(), make_result(5.0)],
                                   compare_modes.SIZES)
-    tables = 5 * len(compare_modes.KEY_BITS)
-    assert text.count("|---|") >= tables
+    tables = (4 + len(compare_modes.bases())) * len(compare_modes.KEY_BITS)
+    assert text.count("\n|---|") == tables
     assert "| Animagus | HMAC-SHA3-256, software | 40.00 / 40.00 |" in text
     assert "| HCTR2 | POLYVAL, software | 4.00 / 4.00 |" in text
     assert "| HCTR2 | POLYVAL, software | 10.00 | 10.00 |" in text
@@ -77,13 +94,27 @@ def test_markdown_fails_on_a_missing_result():
         compare_modes.markdown([result], compare_modes.SIZES)
 
 
-def test_latex_has_two_lines_per_mode():
+def test_latex_has_two_lines_per_mode(arch):
     text = compare_modes.latex(make_result(), 256, compare_modes.SIZES,
                                "Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz",
                                "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0")
     assert text.count("& Enc &") == len(compare_modes.rows_for(256))
     assert text.count("& Dec &") == len(compare_modes.rows_for(256))
     assert "AES-256 on Intel Core i7-10750H (gcc 15.2.0)." in text
+    assert ("AES-NI" in text) == (arch == "x86_64")
+
+
+def test_short_name():
+    assert compare_modes.short_name("Apple M1") == "Apple M1"
+    assert compare_modes.short_name(
+        "Apple clang version 16.0.0 (clang-1600.0.26.6)") == (
+            "Apple clang version 16.0.0")
+
+
+def test_arch_sources_are_listed_for_every_program_that_needs_it(arch):
+    assert set(compare_modes.ARCH_SOURCES[arch]) == (
+        set(compare_modes.PROGRAMS) -
+        (set() if arch == "aarch64" else {"animagus"}))
 
 
 def test_every_upstream_has_a_patch_and_a_full_commit():

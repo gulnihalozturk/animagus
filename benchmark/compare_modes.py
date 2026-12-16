@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Animagus with other wide-block modes, all using AES-NI.
+"""Compare Animagus with other wide-block modes, all using AES instructions.
 
 The hash is the only thing that changes between the variants of a mode: it
 runs either on dedicated CPU instructions ("hardware") or as portable C
@@ -10,8 +10,13 @@ The script downloads fixed upstream commits, applies the patches in
 benchmark/modes/patches, builds every mode with the same flags and the same
 timing program, checks the published test vectors, and then measures.
 
-Requires x86-64 Linux with AES-NI, PCLMULQDQ and AVX2, plus git and GCC or
-Clang. Run it from anywhere:
+Requires git, GCC or Clang, and one of
+
+- x86-64 Linux with AES-NI, PCLMULQDQ and AVX2;
+- AArch64 Linux with the AES, PMULL and SHA-3 instructions;
+- macOS on Apple silicon.
+
+Run it from anywhere:
 
     python3 benchmark/compare_modes.py
 """
@@ -28,6 +33,8 @@ import statistics
 import subprocess
 import sys
 
+import macho_asm
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MODES = ROOT / "benchmark" / "modes"
 BUILD = ROOT / "build" / "modes"
@@ -42,11 +49,26 @@ UPSTREAMS = {
                  "4feeb5aada81dc2f319996acd4ac95a2a07c99a4"),
 }
 
-CFLAGS = ["-std=gnu11", "-O3", "-march=x86-64-v3", "-maes", "-mpclmul",
-          "-fno-strict-aliasing", "-fwrapv"]
+MACOS = sys.platform == "darwin"
+# macOS says arm64 where Linux says aarch64.
+ARCH = platform.machine().replace("arm64", "aarch64")
+ARCH_CFLAGS = {
+    "x86_64": ["-march=x86-64-v3", "-maes", "-mpclmul"],
+    "aarch64": ["-mcpu=apple-m1"] if MACOS else
+               ["-march=armv8.2-a+crypto+sha3"],
+}
+CFLAGS = (["-std=gnu11", "-O3"] + ARCH_CFLAGS.get(ARCH, []) +
+          ["-fno-strict-aliasing", "-fwrapv"])
 # The upstream sources are not written for -Wall -Wextra.
 UPSTREAM_CFLAGS = ["-Wno-pointer-sign"]
-REQUIRED_CPU_FLAGS = ("aes", "pclmulqdq", "avx2", "bmi2")
+REQUIRED_CPU_FLAGS = {
+    "x86_64": ("aes", "pclmulqdq", "avx2", "bmi2"),
+    "aarch64": ("aes", "pmull", "sha3"),
+}
+# The same features under the names that sysctl uses on macOS.
+MACOS_FEATURES = {"aes": "FEAT_AES", "pmull": "FEAT_PMULL",
+                  "sha3": "FEAT_SHA3"}
+AES_NAME = {"x86_64": "AES-NI", "aarch64": "the ARMv8 AES instructions"}
 
 KEY_BITS = (128, 256)
 SIZES = (32, 64, 256, 512, 1024, 4096)
@@ -57,9 +79,13 @@ ROUNDS = 5
 TRIALS = 5
 TRIAL_BYTES = 2 * 1024 * 1024
 
-# AES-NI code from Linux, linked into every program. hctr2 and tet-heh ship an
-# identical copy of this file; adiantum has none.
-AESNI = ROOT / "third_party/linux-kernel/x86_64/aesni-intel_asm.S"
+# AES code from Linux, linked into every program. hctr2 and tet-heh ship an
+# identical copy of these files; adiantum has none.
+AES_SOURCE = {
+    "x86_64": ROOT / "third_party/linux-kernel/x86_64/aesni-intel_asm.S",
+    "aarch64": ROOT / "third_party/linux-kernel/aarch64/aes-ce.S",
+}
+AES_INCLUDE = ROOT / "src"
 # program: (directory of the checkout, sources, include directories).
 # Sources starting with "@" come from this repository.
 PROGRAMS = {
@@ -78,8 +104,6 @@ PROGRAMS = {
         "third_party/linux-kernel/aes_ti.c",
         "third_party/linux-kernel/gf128.c",
         "test_vectors/converted/cstruct/hctr2_testvecs.c",
-        "benchmark/src/x86_64/polyval-clmulni_asm.S",
-        "third_party/linux-kernel/x86_64/aes_ctrby8_avx-x86_64.S",
     ], ["benchmark/src", "third_party/linux-kernel",
         "test_vectors/converted/cstruct"]),
     "tet-heh": ("tet-heh", [
@@ -89,7 +113,6 @@ PROGRAMS = {
         "third_party/linux-kernel/gf128.c",
         "test_vectors/converted/cstruct/tet_testvecs.c",
         "test_vectors/converted/cstruct/heh_testvecs.c",
-        "benchmark/src/x86_64/polyval-clmulni_asm.S",
     ], ["benchmark/src", "third_party/linux-kernel",
         "test_vectors/converted/cstruct"]),
     "adiantum": ("adiantum", [
@@ -97,28 +120,62 @@ PROGRAMS = {
         "benchmark/src/aes.c", "benchmark/src/chacha.c",
         "benchmark/src/nh.c", "benchmark/src/poly1305.c",
         "third_party/linux-kernel/aes_ti.c",
-        "benchmark/src/x86_64/nh-avx2-x86_64.S",
-        "benchmark/src/x86_64/nh-sse2-x86_64.S",
-        "third_party/linux-kernel/x86_64/chacha-avx2-x86_64.S",
-        "third_party/linux-kernel/x86_64/chacha-ssse3-x86_64.S",
     ], ["benchmark/src", "benchmark/testvectors",
         "third_party/linux-kernel"]),
 }
+# Further sources of each architecture.
+ARCH_SOURCES = {
+    "x86_64": {
+        "hctr2-xts": ["benchmark/src/x86_64/polyval-clmulni_asm.S",
+                      "third_party/linux-kernel/x86_64/"
+                      "aes_ctrby8_avx-x86_64.S"],
+        "tet-heh": ["benchmark/src/x86_64/polyval-clmulni_asm.S"],
+        "adiantum": ["benchmark/src/x86_64/nh-avx2-x86_64.S",
+                     "benchmark/src/x86_64/nh-sse2-x86_64.S",
+                     "third_party/linux-kernel/x86_64/chacha-avx2-x86_64.S",
+                     "third_party/linux-kernel/x86_64/chacha-ssse3-x86_64.S"],
+    },
+    "aarch64": {
+        "animagus": ["src/sha3_arm64.c"],
+        "hctr2-xts": ["benchmark/src/aarch64/polyval-ce-core.S"],
+        "tet-heh": ["benchmark/src/aarch64/polyval-ce-core.S"],
+        "adiantum": ["benchmark/src/aarch64/nh-neon-core.S",
+                     "third_party/linux-kernel/aarch64/chacha-neon-core.S"],
+    },
+}
 
-# Order and names of the table rows.
-ROWS = [
-    (("animagus", "software"), "Animagus", "HMAC-SHA3-256, software"),
-    (("hctr2", "hardware"), "HCTR2", "POLYVAL, PCLMULQDQ"),
-    (("hctr2", "software"), "HCTR2", "POLYVAL, software"),
-    (("tet", "hardware"), "TET", "POLYVAL, PCLMULQDQ"),
-    (("tet", "software"), "TET", "POLYVAL, software"),
-    (("heh", "hardware"), "HEH", "POLYVAL, PCLMULQDQ"),
-    (("heh", "software"), "HEH", "POLYVAL, software"),
-    (("adiantum", "hardware"), "Adiantum", "NH (AVX2) + Poly1305"),
-    (("adiantum", "software"), "Adiantum", "NH + Poly1305, software"),
-    (("xts", "none"), "AES-XTS (narrow-block)", "none"),
-]
-BASE = ("animagus", "software")
+
+
+def table_rows(arch):
+    """Order and names of the table rows."""
+    arm = arch == "aarch64"
+    polyval = "POLYVAL, " + ("PMULL" if arm else "PCLMULQDQ")
+    nh = "NH (%s) + Poly1305" % ("NEON" if arm else "AVX2")
+    rows = [
+        (("animagus", "hardware"), "Animagus",
+         "HMAC-SHA3-256, SHA-3 instructions"),
+        (("animagus", "software"), "Animagus", "HMAC-SHA3-256, software"),
+        (("hctr2", "hardware"), "HCTR2", polyval),
+        (("hctr2", "software"), "HCTR2", "POLYVAL, software"),
+        (("tet", "hardware"), "TET", polyval),
+        (("tet", "software"), "TET", "POLYVAL, software"),
+        (("heh", "hardware"), "HEH", polyval),
+        (("heh", "software"), "HEH", "POLYVAL, software"),
+        (("adiantum", "hardware"), "Adiantum", nh),
+        (("adiantum", "software"), "Adiantum", "NH + Poly1305, software"),
+        (("xts", "none"), "AES-XTS (narrow-block)", "none"),
+    ]
+    # SHA-3 has no hardware backend on x86-64.
+    return [row for row in rows if arm or row[0] != ("animagus", "hardware")]
+
+
+ROWS = table_rows(ARCH)
+
+
+def bases():
+    """The modes that the others are compared with."""
+    return [(row, "%s with %s" % (name, hash_name))
+            for row, name, hash_name in ROWS if name == "Animagus"]
 
 
 def run(command, **kwargs):
@@ -133,25 +190,42 @@ def run(command, **kwargs):
     return result.stdout
 
 
+def sysctl(name):
+    """Value of a macOS system variable, or an empty string."""
+    return subprocess.run(["sysctl", "-n", name], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True,
+                          check=False).stdout.strip()
+
+
 def cpu_info():
     """Return the CPU name and its feature flags."""
+    if MACOS:
+        flags = {name for name, feature in MACOS_FEATURES.items()
+                 if sysctl("hw.optional.arm." + feature) == "1"}
+        return sysctl("machdep.cpu.brand_string") or "unknown", flags
     name, flags = "unknown", set()
+    model = pathlib.Path("/proc/device-tree/model")  # Arm boards
+    if model.is_file():
+        name = model.read_text().strip("\0\n ")
     for line in pathlib.Path("/proc/cpuinfo").read_text().splitlines():
         key, _, value = line.partition(":")
         if key.strip() == "model name" and name == "unknown":
             name = value.strip()
-        elif key.strip() == "flags" and not flags:
+        elif key.strip() in ("flags", "Features") and not flags:
             flags = set(value.split())
     return name, flags
 
 
 def check_host():
     """Stop early on a machine that cannot run the comparison."""
-    if sys.platform != "linux" or platform.machine() != "x86_64":
-        raise SystemExit("error: compare_modes.py needs x86-64 Linux "
-                         "(on Windows, run it inside WSL)")
+    if (sys.platform, ARCH) not in (("linux", "x86_64"), ("linux", "aarch64"),
+                                    ("darwin", "aarch64")):
+        raise SystemExit(
+            "error: compare_modes.py needs Linux on x86-64 or AArch64, or "
+            "macOS on Apple silicon (on Windows, run it inside WSL; on a Mac, "
+            "use a native arm64 Python)")
     name, flags = cpu_info()
-    missing = [flag for flag in REQUIRED_CPU_FLAGS if flag not in flags]
+    missing = [flag for flag in REQUIRED_CPU_FLAGS[ARCH] if flag not in flags]
     if missing:
         raise SystemExit("error: this CPU lacks %s" % ", ".join(missing))
     return name, flags
@@ -176,6 +250,17 @@ def fetch(name):
     return target
 
 
+def source_for(compiler, path, includes):
+    """Return the file to compile. Assembly is translated for macOS first."""
+    if path.suffix != ".S" or not MACOS:
+        return path
+    text = run([compiler] + CFLAGS + includes + ["-E", path])
+    target = BUILD / "macos" / path.relative_to(ROOT).with_suffix(".s")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(macho_asm.translate(text))
+    return target
+
+
 def build(program, compiler):
     """Compile one program with the flags shared by all of them."""
     upstream, sources, includes = PROGRAMS[program]
@@ -190,14 +275,19 @@ def build(program, compiler):
     config.mkdir(exist_ok=True)
     (config / "cbconfig.h").write_text(
         "#define KERNELISH 0\n#define SYMBOLS_HAVE_UNDERSCORE_PREFIX 0\n")
-    aesni = BUILD / "aesni.o"
-    run([compiler] + CFLAGS + ["-I" + str(ROOT / "src"), "-I" + str(config),
-                               "-c", "-o", aesni, AESNI])
+    aes = BUILD / "aes.o"
+    aes_includes = ["-I" + str(AES_INCLUDE), "-I" + str(config)]
+    run([compiler] + CFLAGS + aes_includes +
+        ["-c", "-o", aes,
+         source_for(compiler, AES_SOURCE[ARCH], aes_includes)])
     flags = CFLAGS + (UPSTREAM_CFLAGS if upstream else ["-Wall", "-Wextra"])
-    run([compiler] + flags + ["-I" + str(MODES), "-I" + str(config)] +
-        ["-I" + str(locate(path)) for path in includes] +
-        ["-o", output, MODES / "mode_bench.c", aesni] +
-        [locate(path) for path in sources])
+    include_flags = (["-I" + str(MODES), "-I" + str(config)] +
+                     ["-I" + str(locate(path)) for path in includes])
+    run([compiler] + flags + include_flags +
+        ["-o", output, MODES / "mode_bench.c", aes] +
+        [locate(path) for path in sources] +
+        [source_for(compiler, checkout / path, include_flags)
+         for path in ARCH_SOURCES[ARCH].get(program, [])])
     return output
 
 
@@ -292,13 +382,19 @@ def markdown(results, sizes):
                 [name, hash_name] + [both(megabytes, main, row, bits, size, 1)
                                      for size in sizes]
                 for row, name, hash_name in rows]),
-            "Animagus cycles divided by the cycles of each mode, encryption:",
-            markdown_table(head + size_head, [
-                [name, hash_name] + ["%.2f" % (
-                    cpb(main, BASE, bits, "encrypt", size) /
-                    cpb(main, row, bits, "encrypt", size))
-                    for size in sizes]
-                for row, name, hash_name in rows if row != BASE]),
+        ]
+        for base, base_name in bases():
+            parts += [
+                "Cycles of %s divided by the cycles of each mode, "
+                "encryption:" % base_name,
+                markdown_table(head + size_head, [
+                    [name, hash_name] + ["%.2f" % (
+                        cpb(main, base, bits, "encrypt", size) /
+                        cpb(main, row, bits, "encrypt", size))
+                        for size in sizes]
+                    for row, name, hash_name in rows if row != base]),
+            ]
+        parts += [
             "Key setup in microseconds, by message size:",
             markdown_table(head + size_head, [
                 [name, hash_name] + ["%.2f" % (
@@ -320,7 +416,7 @@ def markdown(results, sizes):
 def short_name(text):
     """"Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz" -> "Intel Core i7-10750H"."""
     text = re.sub(r"\((?:R|TM)\)|\s+CPU\b|\s+@.*", "", text)
-    return re.sub(r"\s+\(.*?\)(?=\s)", "", text).strip()
+    return re.sub(r"\s+\(.*?\)(?=\s|$)", "", text).strip()
 
 
 def latex(result, bits, sizes, cpu, compiler):
@@ -329,8 +425,8 @@ def latex(result, bits, sizes, cpu, compiler):
         "% Generated by benchmark/compare_modes.py",
         r"\begin{table}[t]", r"\centering",
         r"\caption{Cycles per byte with AES-%d on %s (%s). "
-        r"All modes use AES-NI.}" % (bits, short_name(cpu),
-                                     short_name(compiler)),
+        r"All modes use %s.}" % (bits, short_name(cpu), short_name(compiler),
+                                 AES_NAME[ARCH]),
         r"\label{tab:animagus-modes-%d}" % bits,
         r"\begin{tabular}{lll" + "r" * len(sizes) + "}", r"\toprule",
         "Mode & Hash & & " + " & ".join(str(size) for size in sizes) +
@@ -369,7 +465,7 @@ def repository_state():
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Compare Animagus with HCTR2, TET, HEH, Adiantum and "
-                    "AES-XTS, using AES-NI in every mode.")
+                    "AES-XTS, using AES instructions in every mode.")
     parser.add_argument("--runs", type=int, default=3,
                         help="complete runs; the first one fills the tables "
                              "(default %(default)s)")
@@ -379,7 +475,8 @@ def main(argv=None):
     parser.add_argument("--trials", type=int, default=TRIALS,
                         help="timings per value and round "
                              "(default %(default)s)")
-    parser.add_argument("--cc", default=os.environ.get("CC", "gcc"),
+    parser.add_argument("--cc", default=os.environ.get(
+                            "CC", "cc" if MACOS else "gcc"),
                         help="compiler (default %(default)s)")
     parser.add_argument("--test-only", action="store_true",
                         help="build and check the test vectors, then stop")
@@ -430,6 +527,7 @@ def main(argv=None):
         "cpu": cpu,
         "sha3_or_sha_instructions": sorted(
             flag for flag in flags if flag.startswith("sha")),
+        "system": platform.system(),
         "kernel": platform.release(),
         "compiler": compiler,
         "cflags": CFLAGS,
