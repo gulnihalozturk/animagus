@@ -245,14 +245,14 @@ On macOS, `macho_asm.py` translates the assembly files for Apple's assembler.
 The instructions stay the same. The Meson build of the library uses the same
 translation.
 
-The AArch64 test vectors pass under QEMU with GCC and Clang. The macOS build
-compiles with Clang for the target `arm64-apple-macos`, but it has not been run
-on a Mac yet.
+The AArch64 test vectors pass on an Apple M5 Max, and under QEMU with GCC and
+Clang. The benchmark has not been run on an AArch64 Linux machine.
 
 Each call writes the raw values, Markdown tables, LaTeX tables, and a
 description of the environment to `benchmark/results/modes-<timestamp>/`.
-Results for one machine are in
-[`reports/i7-10750h-benchmark.md`](../reports/i7-10750h-benchmark.md).
+There are reports for an
+[Intel Core i7-10750H](../reports/i7-10750h-benchmark.md) and an
+[Apple M5 Max](../reports/apple-m5-max-benchmark.md).
 
 The table generator and the assembly translation have their own tests:
 `python3 -m pytest benchmark/test_compare_modes.py benchmark/test_macho_asm.py`.

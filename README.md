@@ -33,11 +33,11 @@ and is not represented as suitable for production use.
 
 You need a C11 compiler, [Meson](https://mesonbuild.com/), and
 [Ninja](https://ninja-build.org/). The C library has no runtime dependencies.
-Linux x86_64 is the primary tested host. On Linux AArch64 the library tests pass
-under QEMU, but a run on a real AArch64 machine is still required before
-claiming runtime validation for that target. On macOS with Apple silicon the
-build translates the Linux assembly for Apple's assembler
-(`benchmark/macho_asm.py`).
+Linux x86_64 and macOS on Apple silicon are tested on real machines (see
+[Reports](#reports)). On Linux AArch64 the library tests pass under QEMU, but a
+run on a real machine is still required before claiming runtime validation for
+that target. On macOS the build translates the Linux assembly for Apple's
+assembler (`benchmark/macho_asm.py`).
 
 ```sh
 meson setup build/release --buildtype=release
@@ -204,6 +204,19 @@ before publication.
 Only benchmark a release build; a debug build materially understates
 throughput. [`benchmark/README.md`](benchmark/README.md) documents the uniform
 comparison workflow, provenance, and interpretation limits.
+
+## Reports
+
+The code was tested and measured on these machines. Each report stands on its own
+and names the commit it used.
+
+| Machine | Validation | Comparison with HCTR2, TET, HEH and Adiantum |
+|---|---|---|
+| Intel Core i7-10750H, Linux (WSL 2) | [report](reports/i7-10750h-validation.md) | [report](reports/i7-10750h-benchmark.md) |
+| Apple M5 Max, macOS | [report](reports/apple-m5-max-validation.md) | [report](reports/apple-m5-max-benchmark.md) |
+
+The Intel CPU has no SHA-3 instructions, so that report has only the software
+case for Animagus.
 
 ## Licensing
 
