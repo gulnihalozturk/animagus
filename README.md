@@ -26,6 +26,10 @@ or tweak. Only the AEAD and DAE interfaces verify the paper's fixed
 authentication block. The paper's theorem covers the core; the paper states
 that all three derived interfaces need analysis beyond it.
 
+A faster version of this C library with the same output is in
+[gulnihalozturk/animagus-optimized](https://github.com/gulnihalozturk/animagus-optimized).
+The code here stays closer to the text of the specification.
+
 This is research software. It has not received an independent security audit
 and is not represented as suitable for production use.
 
