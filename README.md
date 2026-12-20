@@ -26,6 +26,10 @@ or tweak. Only the AEAD and DAE interfaces verify the paper's fixed
 authentication block. The paper's theorem covers the core; the paper states
 that all three derived interfaces need analysis beyond it.
 
+A faster version of this C library with the same output is in
+[gulnihalozturk/animagus-optimized](https://github.com/gulnihalozturk/animagus-optimized).
+The code here stays closer to the text of the specification.
+
 This is research software. It has not received an independent security audit
 and is not represented as suitable for production use.
 
@@ -33,9 +37,11 @@ and is not represented as suitable for production use.
 
 You need a C11 compiler, [Meson](https://mesonbuild.com/), and
 [Ninja](https://ninja-build.org/). The C library has no runtime dependencies.
-Linux x86_64 is the primary tested host. Linux and Android AArch64 build, but a
-real AArch64 runtime test is still required before claiming runtime validation
-for that target.
+Linux x86_64 and macOS on Apple silicon are tested on real machines (see
+[Reports](#reports)). On Linux AArch64 the library tests pass under QEMU, but a
+run on a real machine is still required before claiming runtime validation for
+that target. On macOS the build translates the Linux assembly for Apple's
+assembler (`benchmark/macho_asm.py`).
 
 ```sh
 meson setup build/release --buildtype=release
@@ -53,6 +59,10 @@ portable scalar backend. `ANIMAGUS_BACKEND_AUTO` selects hardware AES only when
 the CPU supports it; `ANIMAGUS_BACKEND_PORTABLE` forces scalar AES; forcing
 `ANIMAGUS_BACKEND_HARDWARE` on an unsupported host returns
 `ANIMAGUS_ERR_BACKEND`.
+
+On AArch64, hardware AES is combined with the SHA-3 instructions (EOR3, RAX1,
+XAR, BCAX) when the CPU has them. Otherwise, and always on x86_64, SHA-3 runs as
+portable C. The digests and ciphertexts are the same.
 
 ## C API
 
@@ -153,7 +163,9 @@ best-effort cache-timing mitigation; it is not a strict constant-time
 implementation, and its unmodified source leaves round-state locals on the
 stack unwiped. The SHA3/HMAC code has no secret-indexed lookup and no
 data-dependent branch: the bit-granular absorption used after the role codes
-is branch-free, and the Keccak temporaries are wiped after every permutation.
+is branch-free, and the temporaries of the portable Keccak code are wiped after
+every permutation. The version with SHA-3 instructions works in vector registers,
+which are not wiped.
 The authentication-block comparison is a data-independent scan.
 
 Deployments with a strict side-channel requirement should require a supported
@@ -196,6 +208,19 @@ before publication.
 Only benchmark a release build; a debug build materially understates
 throughput. [`benchmark/README.md`](benchmark/README.md) documents the uniform
 comparison workflow, provenance, and interpretation limits.
+
+## Reports
+
+The code was tested and measured on these machines. Each report stands on its own
+and names the commit it used.
+
+| Machine | Validation | Comparison with HCTR2, TET, HEH and Adiantum |
+|---|---|---|
+| Intel Core i7-10750H, Linux (WSL 2) | [report](reports/i7-10750h-validation.md) | [report](reports/i7-10750h-benchmark.md) |
+| Apple M5 Max, macOS | [report](reports/apple-m5-max-validation.md) | [report](reports/apple-m5-max-benchmark.md) |
+
+The Intel CPU has no SHA-3 instructions, so that report has only the software
+case for Animagus.
 
 ## Licensing
 

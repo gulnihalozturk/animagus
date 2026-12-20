@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+/* Every check runs once with each backend that the CPU has. */
+static enum sha3_backend backend;
+
 struct sha3_vector {
     size_t bit_len;
     const char *message_hex;
@@ -55,7 +58,7 @@ static void check_selected_vectors(void)
         ASSERT_EQ(hex_decode(expected, sizeof(expected),
                              vectors[index].digest_hex),
                   SHA3_256_DIGEST_SIZE);
-        sha3_256_init(&ctx);
+        sha3_256_init_ex(&ctx, backend);
         sha3_256_update_bits(&ctx, message, vectors[index].bit_len);
         sha3_256_final(&ctx, actual);
         ASSERT_MEMEQ(actual, expected, sizeof(actual));
@@ -63,7 +66,7 @@ static void check_selected_vectors(void)
         if ((vectors[index].bit_len % 8U) == 0U) {
             size_t byte_index;
 
-            sha3_256_init(&ctx);
+            sha3_256_init_ex(&ctx, backend);
             for (byte_index = 0; byte_index < vectors[index].bit_len / 8U;
                  ++byte_index) {
                 sha3_256_update_bytes(&ctx, message + byte_index, 1U);
@@ -88,7 +91,7 @@ static void check_incremental_abc(void)
 
     ASSERT_EQ(hex_decode(expected, sizeof(expected), expected_hex),
               SHA3_256_DIGEST_SIZE);
-    sha3_256_init(&ctx);
+    sha3_256_init_ex(&ctx, backend);
     for (index = 0; index < sizeof(message); ++index) {
         sha3_256_update_bytes(&ctx, message + index, 1U);
     }
@@ -116,7 +119,7 @@ static void check_rate_boundaries(void)
         ASSERT_EQ(hex_decode(expected, sizeof(expected),
                              boundary_vectors[vector_index].digest_hex),
                   SHA3_256_DIGEST_SIZE);
-        sha3_256_init(&ctx);
+        sha3_256_init_ex(&ctx, backend);
         sha3_256_update_bytes(&ctx, message,
                               boundary_vectors[vector_index].byte_len);
         sha3_256_final(&ctx, actual);
@@ -140,7 +143,7 @@ static void check_padding_crosses_rate_boundary(void)
     }
     ASSERT_EQ(hex_decode(expected, sizeof(expected), expected_hex),
               SHA3_256_DIGEST_SIZE);
-    sha3_256_init(&ctx);
+    sha3_256_init_ex(&ctx, backend);
     sha3_256_update_bits(&ctx, message, SHA3_256_RATE_BITS - 1U);
     sha3_256_final(&ctx, actual);
     ASSERT_MEMEQ(actual, expected, sizeof(actual));
@@ -159,19 +162,54 @@ static void check_shifted_byte_update(void)
 
     ASSERT_EQ(hex_decode(expected, sizeof(expected), expected_hex),
               SHA3_256_DIGEST_SIZE);
-    sha3_256_init(&ctx);
+    sha3_256_init_ex(&ctx, backend);
     sha3_256_update_bits(&ctx, &first_source, 1U);
     sha3_256_update_bytes(&ctx, &shifted_tail, 1U);
     sha3_256_final(&ctx, actual);
     ASSERT_MEMEQ(actual, expected, sizeof(actual));
 }
 
-int main(void)
+static void check_backends_agree(void)
+{
+    uint8_t message[3U * SHA3_256_RATE_BYTES];
+    uint8_t portable[SHA3_256_DIGEST_SIZE] = { 0 };
+    uint8_t hardware[SHA3_256_DIGEST_SIZE];
+    struct sha3_256_ctx ctx;
+    size_t length;
+
+    for (length = 0; length < sizeof(message); ++length) {
+        message[length] = (uint8_t)(length * 29U);
+    }
+    for (length = 0; length <= sizeof(message); ++length) {
+        sha3_256_init(&ctx);
+        sha3_256_update_bytes(&ctx, message, length);
+        sha3_256_final(&ctx, portable);
+        sha3_256_init_ex(&ctx, SHA3_HARDWARE);
+        sha3_256_update_bytes(&ctx, message, length);
+        sha3_256_final(&ctx, hardware);
+        ASSERT_MEMEQ(hardware, portable, sizeof(portable));
+        /* The next message depends on this digest. */
+        message[length % sizeof(message)] ^= portable[0];
+    }
+}
+
+static void check_all(void)
 {
     check_selected_vectors();
     check_incremental_abc();
     check_rate_boundaries();
     check_padding_crosses_rate_boundary();
     check_shifted_byte_update();
+}
+
+int main(void)
+{
+    backend = SHA3_PORTABLE;
+    check_all();
+    if (sha3_hardware_available()) {
+        backend = SHA3_HARDWARE;
+        check_all();
+        check_backends_agree();
+    }
     return 0;
 }

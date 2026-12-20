@@ -36,6 +36,13 @@ static void encode_u64_be(uint8_t out[8], uint64_t value)
 int hmac_sha3_256_init(struct hmac_sha3_256_ctx *ctx,
                        const uint8_t *key, size_t key_len)
 {
+    return hmac_sha3_256_init_ex(ctx, key, key_len, SHA3_PORTABLE);
+}
+
+int hmac_sha3_256_init_ex(struct hmac_sha3_256_ctx *ctx,
+                          const uint8_t *key, size_t key_len,
+                          enum sha3_backend backend)
+{
     uint8_t key_block[SHA3_256_RATE_BYTES] = { 0 };
     uint8_t pad[SHA3_256_RATE_BYTES];
     uint8_t hashed_key[SHA3_256_DIGEST_SIZE] = { 0 };
@@ -49,7 +56,7 @@ int hmac_sha3_256_init(struct hmac_sha3_256_ctx *ctx,
     }
 
     if (key_len > SHA3_256_RATE_BYTES) {
-        sha3_256_init(&key_hash);
+        sha3_256_init_ex(&key_hash, backend);
         sha3_256_update_bytes(&key_hash, key, key_len);
         sha3_256_final(&key_hash, hashed_key);
         effective_key = hashed_key;
@@ -63,13 +70,13 @@ int hmac_sha3_256_init(struct hmac_sha3_256_ctx *ctx,
     for (index = 0; index < sizeof(pad); ++index) {
         pad[index] = key_block[index] ^ HMAC_IPAD;
     }
-    sha3_256_init(&ctx->inner_base);
+    sha3_256_init_ex(&ctx->inner_base, backend);
     sha3_256_update_bytes(&ctx->inner_base, pad, sizeof(pad));
 
     for (index = 0; index < sizeof(pad); ++index) {
         pad[index] = key_block[index] ^ HMAC_OPAD;
     }
-    sha3_256_init(&ctx->outer_base);
+    sha3_256_init_ex(&ctx->outer_base, backend);
     sha3_256_update_bytes(&ctx->outer_base, pad, sizeof(pad));
 
     animagus_secure_zero(hashed_key, sizeof(hashed_key));

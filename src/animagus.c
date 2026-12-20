@@ -119,10 +119,30 @@ int animagus_init(animagus_ctx *ctx, const uint8_t *key, size_t key_len)
 int animagus_init_ex(animagus_ctx *ctx, const uint8_t *key, size_t key_len,
                      enum animagus_backend backend)
 {
+    if (backend == ANIMAGUS_BACKEND_AUTO) {
+        backend = animagus_aes_hardware_available() ?
+            ANIMAGUS_BACKEND_HARDWARE : ANIMAGUS_BACKEND_PORTABLE;
+    }
+    if (backend == ANIMAGUS_BACKEND_PORTABLE) {
+        return animagus_init_backends(ctx, key, key_len, ANIMAGUS_AES_PORTABLE,
+                                      SHA3_PORTABLE);
+    }
+    if (backend != ANIMAGUS_BACKEND_HARDWARE) {
+        return ANIMAGUS_ERR_ARGUMENT;
+    }
+    return animagus_init_backends(ctx, key, key_len, ANIMAGUS_AES_HARDWARE,
+                                  sha3_hardware_available() ?
+                                  SHA3_HARDWARE : SHA3_PORTABLE);
+}
+
+int animagus_init_backends(animagus_ctx *ctx, const uint8_t *key,
+                           size_t key_len,
+                           enum animagus_aes_backend aes_backend,
+                           enum sha3_backend sha3_backend)
+{
     struct animagus_ctx_impl temporary = { 0 };
     struct hmac_sha3_256_ctx root_hmac = { 0 };
     uint8_t working[ANIMAGUS_KEY_COUNT][SHA3_256_DIGEST_SIZE] = { { 0 } };
-    enum animagus_aes_backend aes_backend;
     size_t index;
     int result = ANIMAGUS_OK;
 
@@ -132,25 +152,13 @@ int animagus_init_ex(animagus_ctx *ctx, const uint8_t *key, size_t key_len,
     if (key_len != 16U && key_len != 24U && key_len != 32U) {
         return ANIMAGUS_ERR_KEY_SIZE;
     }
-
-    if (backend == ANIMAGUS_BACKEND_AUTO) {
-        backend = animagus_aes_hardware_available() ?
-            ANIMAGUS_BACKEND_HARDWARE : ANIMAGUS_BACKEND_PORTABLE;
-    }
-    if (backend == ANIMAGUS_BACKEND_PORTABLE) {
-        aes_backend = ANIMAGUS_AES_PORTABLE;
-    } else if (backend == ANIMAGUS_BACKEND_HARDWARE) {
-        if (!animagus_aes_hardware_available()) {
-            result = ANIMAGUS_ERR_BACKEND;
-            goto cleanup;
-        }
-        aes_backend = ANIMAGUS_AES_HARDWARE;
-    } else {
-        result = ANIMAGUS_ERR_ARGUMENT;
-        goto cleanup;
+    if ((aes_backend == ANIMAGUS_AES_HARDWARE &&
+         !animagus_aes_hardware_available()) ||
+        (sha3_backend == SHA3_HARDWARE && !sha3_hardware_available())) {
+        return ANIMAGUS_ERR_BACKEND;
     }
 
-    if (hmac_sha3_256_init(&root_hmac, key, key_len) != 0) {
+    if (hmac_sha3_256_init_ex(&root_hmac, key, key_len, sha3_backend) != 0) {
         result = ANIMAGUS_ERR_BACKEND;
         goto cleanup;
     }
@@ -170,8 +178,8 @@ int animagus_init_ex(animagus_ctx *ctx, const uint8_t *key, size_t key_len,
                             key_len, aes_backend) != 0 ||
         animagus_aes_setkey(&temporary.ctr, working[ANIMAGUS_KEY_CTR],
                             key_len, aes_backend) != 0 ||
-        hmac_sha3_256_init(&temporary.hash, working[ANIMAGUS_KEY_HASH],
-                           key_len) != 0) {
+        hmac_sha3_256_init_ex(&temporary.hash, working[ANIMAGUS_KEY_HASH],
+                              key_len, sha3_backend) != 0) {
         result = ANIMAGUS_ERR_BACKEND;
         goto cleanup;
     }

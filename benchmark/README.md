@@ -173,32 +173,43 @@ The pre-existing `build/compare` and `*/benchmark/build/animagus-compare`
 directories left by earlier experiments contain stale absolute paths;
 `compare_cpb.py` never touches them and they can be deleted.
 
-## Comparison with AES-NI in every mode
+## Comparison with AES instructions in every mode
 
 `compare_modes.py` compares Animagus with HCTR2, TET, HEH, Adiantum, and
-AES-XTS while every mode uses AES-NI. Only the hash changes between the
-variants of a mode:
+AES-XTS while every mode uses the AES instructions of the CPU. Only the hash
+changes between the variants of a mode:
 
-| Mode | Hash | Hardware variant | Software variant |
-|---|---|---|---|
-| Animagus | HMAC-SHA3-256 | not available on x86-64 | portable C |
-| HCTR2, TET, HEH | POLYVAL | PCLMULQDQ | portable C |
-| Adiantum (XChaCha12, AES-256) | NH + Poly1305 | NH with AVX2 | portable C |
-| AES-XTS, narrow-block reference | none | | |
+| Mode | Hash | Hardware variant, x86-64 | Hardware variant, AArch64 | Software variant |
+|---|---|---|---|---|
+| Animagus | HMAC-SHA3-256 | no backend | SHA-3 instructions | portable C |
+| HCTR2, TET, HEH | POLYVAL | PCLMULQDQ | PMULL | portable C |
+| Adiantum (XChaCha12, AES-256) | NH + Poly1305 | NH with AVX2 | NH with NEON | portable C |
+| AES-XTS, narrow-block reference | none | | | |
 
-Both Adiantum variants use the AVX2 XChaCha12 code. Its source has no x86-64
-vector code for Poly1305, so that part is portable C in both variants.
+Both Adiantum variants use the AVX2 or NEON XChaCha12 code. Its source has no
+vector code for Poly1305 on these architectures, so that part is portable C in
+both variants.
 
 `compare_cpb.py` answers a different question. The upstream benchmarks have one
 switch for AES and the hash together, so its "generic" rows use software for
 both, and its "simd" rows use hardware for both.
 
-Run it on x86-64 Linux, or inside WSL, with AES-NI, PCLMULQDQ, and AVX2:
+Run it on a Mac with Apple silicon:
+
+```sh
+xcode-select --install
+python3 benchmark/compare_modes.py
+```
+
+or on Linux, also inside WSL:
 
 ```sh
 sudo apt install build-essential git
 python3 benchmark/compare_modes.py
 ```
+
+An x86-64 CPU needs AES-NI, PCLMULQDQ, and AVX2. An AArch64 CPU needs the AES,
+PMULL, and SHA-3 instructions. The script checks this first.
 
 `--test-only` stops after the test vectors. `--runs`, `--rounds`, `--trials`,
 and `--cc` change the number of complete runs, the passes over all modes, the
@@ -209,10 +220,10 @@ The script does the following:
 - It downloads fixed commits of google/hctr2, google/adiantum, and
   odysseia06/tet-heh into `build/modes/` and applies the patches from
   `modes/patches/`. The patches split the shared switch in two and make
-  Adiantum use AES-NI for its single AES call. The upstream code is not copied
-  into this repository.
+  Adiantum use the AES instructions for its single AES call. The upstream code
+  is not copied into this repository.
 - It compiles all modes with the same flags and links them with the same
-  timing program (`modes/mode_bench.c`) and the same Linux AES-NI code.
+  timing program (`modes/mode_bench.c`) and the same AES code from Linux.
 - It checks the published test vectors with both hash variants, and that both
   variants give the same ciphertext. Any failure stops the script.
 - It times key setup, encryption, and decryption for messages of 32 to 4096
@@ -221,10 +232,27 @@ The script does the following:
   and after every timing. If the two readings differ by more than 2%, the timing
   is repeated. Cycles per byte therefore do not depend on the turbo frequency.
 
+On AArch64 the patches also correct two mistakes in the upstream code:
+
+- google/hctr2 passes the two AES-XTS keys in the wrong order, and its assembly
+  code overwrites the tweak. With the correction the IEEE 1619 vectors pass.
+- The assembly code for POLYVAL, XCTR, XTS, XChaCha, and NH comes from the Linux
+  kernel and overwrites the registers v8 to v15, whose lower halves belong to
+  the caller in user space. The calling functions now save them, and
+  the self-test checks it.
+
+On macOS, `macho_asm.py` translates the assembly files for Apple's assembler.
+The instructions stay the same. The Meson build of the library uses the same
+translation.
+
+The AArch64 test vectors pass on an Apple M5 Max, and under QEMU with GCC and
+Clang. The benchmark has not been run on an AArch64 Linux machine.
+
 Each call writes the raw values, Markdown tables, LaTeX tables, and a
 description of the environment to `benchmark/results/modes-<timestamp>/`.
-Results for one machine are in
-[`reports/i7-10750h-benchmark.md`](../reports/i7-10750h-benchmark.md).
+There are reports for an
+[Intel Core i7-10750H](../reports/i7-10750h-benchmark.md) and an
+[Apple M5 Max](../reports/apple-m5-max-benchmark.md).
 
-The table generator has its own tests:
-`python3 -m pytest benchmark/test_compare_modes.py`.
+The table generator and the assembly translation have their own tests:
+`python3 -m pytest benchmark/test_compare_modes.py benchmark/test_macho_asm.py`.

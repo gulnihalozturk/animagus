@@ -9,6 +9,8 @@
 #elif defined(__aarch64__) && (defined(__linux__) || defined(__ANDROID__))
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
+#elif defined(__aarch64__) && defined(__APPLE__)
+#include <sys/sysctl.h>
 #endif
 
 static void assertion_failed(const char *file, int line, const char *message)
@@ -84,6 +86,12 @@ bool host_has_aes_instructions(void)
            (ecx & bit_AES) != 0U;
 #elif defined(__aarch64__) && (defined(__linux__) || defined(__ANDROID__))
     return (getauxval(AT_HWCAP) & HWCAP_AES) != 0UL;
+#elif defined(__aarch64__) && defined(__APPLE__)
+    int value = 0;
+    size_t size = sizeof(value);
+
+    return sysctlbyname("hw.optional.arm.FEAT_AES", &value, &size, NULL,
+                        0U) == 0 && value != 0;
 #else
     return false;
 #endif
